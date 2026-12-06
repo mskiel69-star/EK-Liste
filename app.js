@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.1';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.2';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -71,11 +71,11 @@ function orderedStores() {
   return [...order, ...newNames];
 }
 
-function materialize(){deduplicateRecords();items=[];storeRoutes=Object.create(null);categoryDict=Object.assign(Object.create(null),initialDict);for(const [id,r] of Object.entries(records)){clock=Math.max(clock,r.v[0]);if(r.data===null)continue;if(id.startsWith('i:'))items.push(clone(r.data));if(id.startsWith('s:'))storeRoutes[id.slice(2)]=clone(r.data);if(id.startsWith('d:'))categoryDict[id.slice(2)]=r.data}if(!Object.keys(storeRoutes).length){for(const [s,route]of Object.entries(defaultRoutes)){records['s:'+s]={v:[0,'default'],data:clone(route)};storeRoutes[s]=clone(route)}}if(!storeRoutes[activeStore])activeStore=orderedStores()[0]}
+function materialize(){deduplicateRecords();items=[];storeRoutes=Object.create(null);categoryDict=Object.assign(Object.create(null),initialDict);for(const [id,r] of Object.entries(records)){clock=Math.max(clock,r.v[0]);if(r.data===null)continue;if(id.startsWith('i:'))items.push(clone(r.data));if(id.startsWith('s:'))storeRoutes[id.slice(2)]=clone(r.data);if(id.startsWith('d:'))categoryDict[id.slice(2)]=r.data}if(!Object.keys(storeRoutes).length){for(const [s,route]of Object.entries(defaultRoutes)){records['s:'+s]={v:[0,'default'],data:clone(route)};storeRoutes[s]=clone(route)}}if(!storeRoutes[activeStore])activeStore=orderedStores()[0];reclassifyArticles()}
 function validText(s,n=200){return typeof s==='string'&&s.length<=n}
 function validRecord(id,r){if(!r||!Array.isArray(r.v)||!Number.isSafeInteger(r.v[0])||!validText(r.v[1],100))return false;if(r.data===null)return true;const d=r.data;if(id===storeOrderRecord)return Array.isArray(d)&&d.every(name=>validText(name,80)&&name.trim());if(id.startsWith('i:'))return d&&validText(d.id,100)&&id==='i:'+d.id&&validText(d.title)&&d.title.trim()&&validText(d.category)&&validText(d.note||'')&&validText(d.targetStore||'')&&typeof d.done==='boolean'&&validItemImage(d.image);if(id.startsWith('s:'))return validText(id.slice(2),80)&&Array.isArray(d)&&d.length>0&&d.length<=100&&d.every(c=>validText(c,80));if(id.startsWith('d:'))return validText(id,220)&&validText(d,80);return false}
 function merge(remote){if(!remote||typeof remote!=='object'||Object.keys(remote).length>10000)return false;let changed=false;for(const [id,r]of Object.entries(remote)){if(validRecord(id,r)&&newer(r,records[id])){records[id]=clone(r);clock=Math.max(clock,r.v[0]);changed=true}}if(changed){materialize();persist();renderStoreButtons();if($('store-manager-modal').style.display==='flex')renderStoreManagerList();render()}return changed}
-function broadcastState(){const desired={};if(Array.isArray(records[storeOrderRecord]?.data))desired[storeOrderRecord]=orderedStores();for(const i of items)desired['i:'+i.id]=i;for(const [s,route]of Object.entries(storeRoutes))desired['s:'+s]=route;for(const [word,cat]of Object.entries(categoryDict))desired['d:'+word]=cat;for(const [id,d]of Object.entries(desired)){if(!records[id]||JSON.stringify(records[id].data)!==JSON.stringify(d))put(id,d)}for(const [id,r]of Object.entries(records))if(r.data!==null&&!(id in desired))put(id,null);syncRevision++;pendingSync=true;if(deduplicateRecords())materialize();const saved=persist();if(saved)sendState();return saved}
+function broadcastState(){reclassifyArticles();const desired={};if(Array.isArray(records[storeOrderRecord]?.data))desired[storeOrderRecord]=orderedStores();for(const i of items)desired['i:'+i.id]=i;for(const [s,route]of Object.entries(storeRoutes))desired['s:'+s]=route;for(const [word,cat]of Object.entries(categoryDict))desired['d:'+word]=cat;for(const [id,d]of Object.entries(desired)){if(!records[id]||JSON.stringify(records[id].data)!==JSON.stringify(d))put(id,d)}for(const [id,r]of Object.entries(records))if(r.data!==null&&!(id in desired))put(id,null);syncRevision++;pendingSync=true;if(deduplicateRecords())materialize();const saved=persist();if(saved)sendState();return saved}
 const enc=new TextEncoder(),dec=new TextDecoder();
 function b64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -181,23 +181,78 @@ const vegetablePictures = new Set([
 ]);
 const breadPictures = new Set(['🍞', '🥖', '🥐', '🥨', '🥯', '🫓']);
 
+const categoryPictureGroups = [
+  ['Kühlregal', ['🧀', '🧈', '🥛', '🥚', '🧆', '🥟', '🥗', '🍣', '🥪', '🥞', '🥘']],
+  ['Fleisch und Wurst', ['🥩', '🍗', '🥓', '🌭', '🍔']],
+  ['Fisch', ['🐟', '🦐', '🦪']],
+  ['Getränke', ['💧', '🧃', '🥤', '☕', '🍵', '🍺', '🍷', '🍾', '🥃']],
+  ['Süßigkeiten', ['🍫', '🍪', '🍬', '🍿', '🧇', '🍰', '🧁', '🍩']],
+  ['Nudeln und Getreide', ['🍝', '🍚', '🌾', '🫘', '🥜', '🌰', '🍯', '🫙']],
+  ['Konserven', ['🥫', '🫝', '🍲']],
+  ['Gewürze und Öle', ['🧂', '🫒']],
+  ['Drogerie', ['🧻', '🧴', '🧼', '🪥', '🧺', '🧽', '🫧', '🗑️', '📦', '🍼', '🧷']],
+  ['Tierbedarf', ['🐕', '🐈']],
+  ['Tiefkühlkost', ['🍨']]
+];
+const automaticCategories = new Set([
+  ...Object.values(initialDict), 'Sonstiges', 'Obst', ...categoryPictureGroups.map(([category]) => category)
+]);
+
 function catalogCategory(title) {
+  const words = productPictureWords(title);
+  const qualifier = words.findIndex(word => ['mit', 'ohne', 'fuer', 'zum', 'zur', 'zu'].includes(word));
+  const head = words.slice(0, qualifier > 0 ? qualifier : words.length).join(' ');
   const picture = productPictureFor(title);
+  if (!picture) return null;
+  if (/\b(?:tiefkuehl\w*|tk)\b/.test(head)) return 'Tiefkühlkost';
+  if (picture === '🍕') return /teig\b/.test(head) ? 'Kühlregal' : 'Tiefkühlkost';
+  if (picture === '🍟') return /\b(?:\w*chips|chips)\b/.test(head) ? 'Süßigkeiten' : 'Tiefkühlkost';
+  if (picture === '🥣') {
+    return /(?:joghurt|jogurt|quark|skyr|pudding|milchreis)\b/.test(head) ? 'Kühlregal' : 'Nudeln und Getreide';
+  }
+  if (picture === '🌿' && /\b(?:getrocknet|gerebelt|gewuerz\w*)\b/.test(head)) return 'Gewürze und Öle';
+  if (picture === '🫙' && /\b(?:hummus|humus)\b/.test(head)) return 'Kühlregal';
   if (fruitPictures.has(picture)) return 'Obst';
   if (vegetablePictures.has(picture)) return 'Gemüse';
   if (breadPictures.has(picture)) return 'Brot';
-  if (['🥩', '🍗', '🥓', '🌭'].includes(picture)) return 'Fleisch und Wurst';
-  return null;
+  return categoryPictureGroups.find(([, pictures]) => pictures.includes(picture))?.[0] || null;
 }
 
-function categoryForTitle(title) {
-  return categoryDict[norm(title)] || catalogCategory(title) || 'Sonstiges';
+function categoryForTitle(title, note = '') {
+  const name = norm(title);
+  const learned = categoryDict[name];
+  if (learned && learned !== initialDict[name]) return learned;
+  const titleCategory = catalogCategory(title);
+  const frozen = /\b(?:tk|tiefkuehl\w*)\b/.test(productPictureWords(note).join(' '));
+  const inferred = (frozen && titleCategory ? 'Tiefkühlkost' : titleCategory) ||
+    catalogCategory([title, note].filter(Boolean).join(' ')) || learned || 'Sonstiges';
+  // A full category rename also applies to newly recognised product variants.
+  const baseline = inferred === 'Obst' ? 'Gemüse' : inferred;
+  const renamed = new Set(Object.entries(initialDict)
+    .filter(([, category]) => category === baseline)
+    .map(([word]) => categoryDict[word] || baseline));
+  if (renamed.size === 1 && !renamed.has(baseline)) return [...renamed][0];
+  return inferred;
+}
+
+function reclassifyArticles() {
+  for (const item of items) {
+    if (item.categoryManual) continue;
+    const previous = articleCategory(item);
+    const learned = categoryDict[norm(item.title)];
+    if (!automaticCategories.has(previous) && !learned) continue;
+    const category = categoryForTitle(item.title, item.note || '');
+    if (category === 'Sonstiges' || category === previous) continue;
+    item.category = category;
+    put('i:' + item.id, item);
+  }
 }
 
 function routeCategoryKey(label) {
   const key = productPictureWords(label).filter(word => word !== 'und').join(' ');
   if (['gemuese obst', 'obst gemuese', 'frisches obst frisches gemuese', 'frisches obst gemuese', 'obst frisches gemuese', 'gemuese frisches obst'].includes(key)) return 'obst gemuese';
   if (['brot backwaren', 'backwaren brot', 'backwaren', 'baeckerei', 'brot broetchen', 'broetchen brot'].includes(key)) return 'brot';
+  if (['milchprodukte', 'molkereiprodukte', 'kuehlprodukte'].includes(key)) return 'kuehlregal';
   if (key === 'frisches obst') return 'obst';
   if (key === 'frisches gemuese') return 'gemuese';
   return key;
@@ -209,9 +264,9 @@ function savedRoute(store) {
 
 function categoryOnRoute(item, route) {
   let category = articleCategory(item);
-  if (category === 'Sonstiges' && !item.categoryManual) {
-    const learned = categoryDict[norm(item.title)];
-    category = learned || catalogCategory(item.title) || category;
+  if (!item.categoryManual && automaticCategories.has(category)) {
+    const inferred = categoryForTitle(item.title, item.note || '');
+    if (inferred !== 'Sonstiges') category = inferred;
   }
 
   const key = routeCategoryKey(category);
@@ -226,6 +281,8 @@ function categoryOnRoute(item, route) {
     if (vegetables) return vegetables;
   }
   if (route.includes(category)) return category;
+  const fallback = {Fisch: 'Kühlregal', Tierbedarf: 'Drogerie', Konserven: 'Nudeln und Getreide', 'Gewürze und Öle': 'Nudeln und Getreide'}[category];
+  if (!find(key) && fallback && route.includes(fallback)) return fallback;
   return find(key) || route.find(label => label.split(/\s+und\s+|[&/+]/i)
     .some(part => routeCategoryKey(part) === key)) || category;
 }
@@ -406,7 +463,7 @@ let note='', name=seg;const price=seg.match(/(?:\s+(?:zu|für))?\s+(\d+(?:[.,]\d
 const quantity=name.match(/^(\d+(?:[.,]\d+)?\s*(?:kg|g|liter|l|stück|packungen?|flaschen?|dosen?)?)\s+(.+)$/i);if(quantity){name=quantity[2];note=[quantity[1],note].filter(Boolean).join(' · ')}
 const known=Object.keys(categoryDict).sort((a,b)=>b.length-a.length).find(k=>norm(name)===k||norm(name).startsWith(k+' '));if(known&&norm(name)!==known){note=[name.slice(known.length).trim(),note].filter(Boolean).join(' · ');name=name.slice(0,known.length)}
 // Unbekannte mehrteilige Artikelnamen bleiben vollständig erhalten.
-name=name.trim();if(!name||name.length>200||/^(noch|bitte|und|für|zu)$/i.test(name))continue;out.push({title:name.charAt(0).toUpperCase()+name.slice(1),note:note.slice(0,200),category:categoryForTitle(name),targetStore})}return out}
+name=name.trim();if(!name||name.length>200||/^(noch|bitte|und|für|zu)$/i.test(name))continue;out.push({title:name.charAt(0).toUpperCase()+name.slice(1),note:note.slice(0,200),category:categoryForTitle(name,note),targetStore})}return out}
 function showEntryFeedback(message) {
   $('entry-feedback').textContent = message;
 }
@@ -532,7 +589,7 @@ function applyRecipeIngredients(ingredients) {
       done.recipeQuantity = ingredient.recipeQuantity;
     } else {
       items.push({...ingredient, id: uuid(), done: false, completedAt: null,
-        category: categoryForTitle(ingredient.title), targetStore: null});
+        category: categoryForTitle(ingredient.title, ingredient.note), targetStore: null});
     }
     added++;
   }
@@ -998,8 +1055,8 @@ function flushRoute() {
   if (order.length) storeRoutes[activeStore] = order;
   return true;
 }
-function renameCategory(old){const name=prompt('Neuer Name der Kategorie:',old)?.trim();if(!name||name===old)return;if(name.length>80||Object.values(storeRoutes).some(r=>r.includes(name))){alert('Dieser Name ist bereits vergeben oder zu lang.');return}if(!flushRoute())return;for(const s of Object.keys(storeRoutes))storeRoutes[s]=storeRoutes[s].map(c=>c===old?name:c);for(const i of items)if(articleCategory(i)===old)i.category=name;for(const k of Object.keys(categoryDict))if(categoryDict[k]===old)categoryDict[k]=name;broadcastState();renderRouteList();render()}
-function deleteCategory(cat){if(!confirm('Kategorie löschen? Zugehörige Artikel werden unter Sonstiges eingeordnet.')||!flushRoute())return;for(const s of Object.keys(storeRoutes))storeRoutes[s]=storeRoutes[s].filter(c=>c!==cat);for(const i of items)if(i.category===cat)i.category='Sonstiges';for(const k of Object.keys(categoryDict))if(categoryDict[k]===cat)categoryDict[k]='Sonstiges';broadcastState();renderRouteList();render()}
+function renameCategory(old){const name=prompt('Neuer Name der Kategorie:',old)?.trim();if(!name||name===old)return;if(name.length>80||Object.values(storeRoutes).some(r=>r.includes(name))){alert('Dieser Name ist bereits vergeben oder zu lang.');return}if(!flushRoute())return;for(const s of Object.keys(storeRoutes))storeRoutes[s]=storeRoutes[s].map(c=>c===old?name:c);for(const i of items)if(articleCategory(i)===old){i.category=name;i.categoryManual=true;}for(const k of Object.keys(categoryDict))if(categoryDict[k]===old)categoryDict[k]=name;broadcastState();renderRouteList();render()}
+function deleteCategory(cat){if(!confirm('Kategorie löschen? Zugehörige Artikel werden unter Sonstiges eingeordnet.')||!flushRoute())return;for(const s of Object.keys(storeRoutes))storeRoutes[s]=storeRoutes[s].filter(c=>c!==cat);for(const i of items)if(i.category===cat){i.category='Sonstiges';i.categoryManual=true;}for(const k of Object.keys(categoryDict))if(categoryDict[k]===cat)categoryDict[k]='Sonstiges';broadcastState();renderRouteList();render()}
 function addNewCategory(){const name=$('new-category-input').value.trim();if(!name||name.length>80||!flushRoute())return;for(const s of Object.keys(storeRoutes))if(!storeRoutes[s].includes(name))storeRoutes[s].splice(Math.max(0,storeRoutes[s].length-1),0,name);$('new-category-input').value='';broadcastState();renderRouteList();render()}
 function openStoreManagerModal(){renderStoreManagerList();$('store-manager-modal').style.display='flex'}
 function closeStoreManagerModal(){$('store-manager-modal').style.display='none'}

@@ -57,7 +57,7 @@ addProductPictures([
   ['🌰', 'maronen|kastanien|esskastanien'],
   ['🫒', 'olive|oliven|kalamata|kapern'], ['🥚', 'ei|eier|hühnereier|wachteleier|bioeier|freilandeier|bodeneier|freiland eier'],
   ['🦐', 'garnele|garnelen|shrimps|scampi|krabben|crevetten'], ['🦪', 'muscheln|austern|miesmuscheln|jakobsmuscheln'],
-  ['🐟', 'fisch|lachs|lachsfilet|thunfisch|kabeljau|seelachs|forelle|makrele|hering|sardinen|zander|dorade|scholle|tilapia|pangasius'],
+  ['🐟', 'räucherlachs|raeucherlachs|fisch|lachs|lachsfilet|thunfisch|kabeljau|seelachs|forelle|makrele|hering|sardinen|zander|dorade|scholle|tilapia|pangasius'],
   ['🍗', 'hähnchen|hähnchenbrust|hähnchenfilet|hähnchenschenkel|huhn|hühnerbrust|pute|putenbrust|putenfilet|truthahn|ente|entenbrust|gans'],
   ['🥩', 'fleisch|hack|hackfleisch|rinderhack|schweinehack|rind|rindfleisch|schwein|schweinefleisch|kalb|kalbfleisch|lamm|lammfleisch|steak|rumpsteak|filet|gulasch|geschnetzeltes|schnitzel|kotelett|rouladen|braten']
 ], 1);
@@ -187,3 +187,46 @@ const productPictureDrawings = {
   papaya: '<path d="M15 42C4 34 10 15 22 7c8-6 18-3 22 4 6 10 0 24-10 31-6 4-13 5-19 0Z" fill="#5d933f"/><path d="M17 39c-8-6-4-20 6-28 6-5 14-4 18 2 5 8 0 20-9 26-6 4-11 4-15 0Z" fill="#ff9b38"/><ellipse cx="26" cy="26" rx="7" ry="12" transform="rotate(35 26 26)" fill="#ffcb69"/><g fill="#48302b"><circle cx="27" cy="19" r="2"/><circle cx="31" cy="23" r="2"/><circle cx="25" cy="24" r="2"/><circle cx="28" cy="28" r="2"/><circle cx="21" cy="29" r="2"/><circle cx="24" cy="33" r="2"/></g>',
   plum: '<path d="M25 12c0-7 5-9 10-9" fill="none" stroke="#548347" stroke-width="3" stroke-linecap="round"/><path d="M26 11c4-7 11-7 17-5-3 7-10 10-17 5Z" fill="#83a954"/><path d="M26 12c9-6 20 1 20 13 0 13-9 22-21 22C12 47 4 37 5 25c1-11 11-18 21-13Z" fill="#734598"/><path d="M14 20c2-3 5-5 8-5" fill="none" stroke="#b684d0" stroke-width="3" stroke-linecap="round"/>'
 };
+
+
+// Additional everyday products use the same product-form recognition as article pictures.
+addProductPictures([
+  ['🥣', 'sahnejoghurt|trinkjoghurt|joghurt mild|proteinpudding|protein pudding|proteinjoghurt|griechischer naturjoghurt|sojajoghurt|kokosjoghurt|haferjoghurt|schoko pudding|vanillepudding'],
+  ['🥛', 'kochcreme|schlagsahne ersatz|sahne ersatz|frischcreme|sour cream'],
+  ['🧀', 'käse scheiben|käsescheiben laktosefrei|gouda jung|gouda mittelalt|light käse'],
+  ['🧃', 'multivitaminsaft|orangensaft|apfelsaft|traubensaft|ananassaft|gemüsesaft'],
+  ['💧', 'mineralwasser classic|mineralwasser medium|mineralwasser still|wasser still|sprudelwasser|selters'],
+  ['🥤', 'fanta|sprite|coca cola|pepsi|red bull|spezi|paulaner spezi'],
+  ['🧴', 'haarspülung|spülung|haarkur|haarspray|rasierschaum|rasierklingen|rasierer|kosmetik|wattepads'],
+  ['🧼', 'flüssig seife|hygieneseife|desinfektionsmittel'],
+  ['🧽', 'geschirrreiniger|spülmaschinentabs|geschirrspülmittel|geschirrspüler tabs|spülmaschinenreiniger'],
+  ['🫧', 'wc-reiniger|toiletten reiniger|badezimmerreiniger|bodenreiniger|essigreiniger|backofenreiniger'],
+  ['🧻', 'klorollen|toilettenrollen|haushaltsrolle|zewa|tempo taschentücher'],
+  ['🧷', 'slipeinlagen|binden|tampons|damenhygiene'],
+  ['🍼', 'bebivita|hipp babybrei|pre nahrung|folgemilch'],
+  ['🧂', 'pizzagewürz|italienische kräuter getrocknet|salatgewürz|backaroma|vanilleextrakt|gelierzucker'],
+  ['🫙', 'nutella|erdnusscreme|mandelcreme|schokocreme|bolognesesauce|nudelsauce|tomatensauce'],
+  ['🥫', 'thunfischdose|dosen thunfisch|thunfisch in der dose|tomaten gehackt|tomaten stückig|stückige tomaten|mais in der dose'],
+  ['🥜', 'studentenfutter|nussmischung|kernemix'],
+  ['🐕', 'hundetrockenfutter|hundenassfutter'],
+  ['🐈', 'katzentrockenfutter|katzennassfutter|katzenmilch']
+], 2);
+
+function categoryFromFoodTags(tags) {
+  if (!Array.isArray(tags)) return null;
+  const groups = [
+    ['Tiefkühlkost', ['en:frozen-foods', 'en:ice-creams-and-sorbets', 'en:ice-creams']],
+    ['Fisch', ['en:fishes', 'en:seafood', 'en:fish']],
+    ['Fleisch und Wurst', ['en:meats', 'en:sausages', 'en:cold-cuts']],
+    ['Kühlregal', ['en:dairies', 'en:dairy-products', 'en:cheeses', 'en:yogurts', 'en:eggs', 'en:plant-based-milk-substitutes']],
+    ['Getränke', ['en:beverages', 'en:coffees', 'en:teas']],
+    ['Brot', ['en:breads', 'en:bread', 'en:bakery-products']],
+    ['Obst', ['en:fruits']],
+    ['Gemüse', ['en:vegetables']],
+    ['Konserven', ['en:canned-foods']],
+    ['Süßigkeiten', ['en:confectioneries', 'en:biscuits-and-cakes', 'en:chocolates', 'en:salty-snacks']],
+    ['Nudeln und Getreide', ['en:cereals-and-their-products', 'en:pastas', 'en:rices', 'en:spreads']],
+    ['Gewürze und Öle', ['en:spices', 'en:vegetable-oils']]
+  ];
+  return groups.find(([, values]) => values.some(value => tags.includes(value)))?.[0] || null;
+}

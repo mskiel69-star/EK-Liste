@@ -271,7 +271,7 @@ async function lookupShoppingBarcode(value) {
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
     if (!navigator.onLine) throw new Error('offline');
-    const fields = 'code,product_name_de,product_name,brands,quantity';
+    const fields = 'code,product_name_de,product_name,brands,quantity,categories_tags';
     const response = await fetch('https://world.openfoodfacts.org/api/v2/product/' + code +
       '.json?fields=' + fields, {signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer'});
     if (!response.ok) throw new Error('lookup');
@@ -284,7 +284,7 @@ async function lookupShoppingBarcode(value) {
     $('barcode-title').value = name.trim().slice(0, 200);
     const extras = [product.brands, product.quantity].filter(value => typeof value === 'string' && value.trim());
     $('barcode-note').value = extras.join(' · ').slice(0, 200);
-    barcodeCategory = categoryForTitle(name);
+    barcodeCategory = categoryFromFoodTags(product.categories_tags) || categoryForTitle(name, $('barcode-note').value);
     const source = $('barcode-source');
     source.href = 'https://world.openfoodfacts.org/product/' + code;
     source.hidden = false;
@@ -319,7 +319,7 @@ function addScannedArticle(event) {
     existing.completedAt = null;
     existing.barcode = scannedBarcode;
   } else {
-    const category = categoryForTitle(title);
+    const category = categoryForTitle(title, note);
     items.push({...candidate, id: uuid(), barcode: scannedBarcode, done: false, completedAt: null,
       category: category === 'Sonstiges' ? barcodeCategory : category, targetStore: null});
   }
