@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.2';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.3';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -368,16 +368,46 @@ function articlePicture(item) {
   return frame;
 }
 
+// Explicit formats make the iOS photo picker transcode HEIC to JPEG.
+const itemPhotoAccept = 'image/jpeg,image/png,image/webp,image/gif';
+function loadItemPhoto(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const timer = setTimeout(() => finish(new Error('Das Laden des Fotos dauert zu lange. Bitte erneut auswählen.')), 30000);
+    function finish(error) {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+      if (error) { image.src = ''; reject(error); } else resolve(image);
+    }
+    image.onload = () => image.naturalWidth && image.naturalHeight
+      ? finish() : finish(new Error('Das Foto enthält keine Bilddaten.'));
+    image.onerror = () => finish(new Error('Das Foto konnte nicht geöffnet werden.'));
+    image.src = source;
+  });
+}
+function readItemPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(new Error('Das Foto konnte nicht gelesen werden.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function makeItemThumbnail(file) {
   if (!file.size || file.size > 20 * 1024 * 1024 ||
-      (file.type && !/^image\/(jpeg|png|webp|gif|heic|heif|avif)$/i.test(file.type))) {
+      (file.type && !/^image\/(jpeg|jpg|pjpeg|png|webp|gif|heic|heif|avif)(?:;.*)?$/i.test(file.type))) {
     throw new Error('Wähle ein unterstütztes Bild mit höchstens 20 MB.');
   }
   const url = URL.createObjectURL(file);
   try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
+    let image;
+    try {
+      image = await loadItemPhoto(url);
+    } catch {
+      // Some installed iOS web apps cannot decode a temporary blob URL.
+      image = await loadItemPhoto(await readItemPhoto(file));
+    }
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
     const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
@@ -791,12 +821,12 @@ function openEditor(item, focusPhoto = false) {
   const fileLabel = text('label', 'Eigenes Foto auswählen');
   const file = document.createElement('input');
   file.type = 'file';
-  file.accept = 'image/*';
+  file.accept = itemPhotoAccept;
   fileLabel.append(file);
   const cameraLabel = text('label', 'Foto aufnehmen');
   const camera = document.createElement('input');
   camera.type = 'file';
-  camera.accept = 'image/*';
+  camera.accept = itemPhotoAccept;
   camera.setAttribute('capture', 'environment');
   cameraLabel.append(camera);
   const message = text('p', '', 'picture-message');
@@ -821,7 +851,7 @@ function openEditor(item, focusPhoto = false) {
   }
 
   async function selectPhoto(input) {
-    const selected = input.files[0];
+    const selected = input.files?.[0];
     const revision = ++selection;
     if (!selected) {
       save.disabled = false;
@@ -843,7 +873,10 @@ function openEditor(item, focusPhoto = false) {
       message.textContent = error instanceof Error && error.message.startsWith('Wähle')
         ? error.message : 'Foto konnte nicht geöffnet werden. Versuche es mit JPG oder PNG.';
     } finally {
-      if (revision === selection) save.disabled = false;
+      if (revision === selection) {
+        save.disabled = false;
+        input.value = ''; // Allow selecting the same photo again on iOS.
+      }
     }
   };
 
