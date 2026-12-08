@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.3';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.4';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -414,16 +414,16 @@ async function makeItemThumbnail(file) {
     if (!context || !image.naturalWidth || !image.naturalHeight) {
       throw new Error('Das Bild konnte nicht geöffnet werden.');
     }
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    for (const maxSize of [1024, 800, 640, 512]) {
+    for (const maxSize of [1024, 800, 640, 512, 384, 256]) {
       const scale = Math.min(1, maxSize / longestSide);
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
       context.fillStyle = '#fff';
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      for (const quality of [0.92, 0.85, 0.76]) {
+      for (const quality of (maxSize >= 512 ? [0.92, 0.85, 0.76] : [0.85, 0.76, 0.65, 0.5])) {
         const thumbnail = canvas.toDataURL('image/jpeg', quality);
         if (validItemImage(thumbnail)) return thumbnail;
       }
@@ -833,6 +833,12 @@ function openEditor(item, focusPhoto = false) {
   message.setAttribute('role', 'status');
   const save = button('Speichern', () => {}, 'btn-modal');
   save.type = 'submit';
+  const savePhoto = button('Foto übernehmen und speichern', () => save.click(), 'btn-modal');
+  savePhoto.hidden = true;
+  function photoBusy(busy) {
+    save.disabled = busy;
+    savePhoto.disabled = busy;
+  }
 
   const remove = button('Standardbild verwenden', () => {
     selection++;
@@ -841,7 +847,8 @@ function openEditor(item, focusPhoto = false) {
     draftImage = null;
     imageChanged = true;
     message.textContent = '';
-    save.disabled = false;
+    photoBusy(false);
+    savePhoto.hidden = false;
     updatePreview();
   }, 'btn-action-icon');
 
@@ -854,27 +861,28 @@ function openEditor(item, focusPhoto = false) {
     const selected = input.files?.[0];
     const revision = ++selection;
     if (!selected) {
-      save.disabled = false;
+      photoBusy(false);
       message.textContent = '';
       return;
     }
-    save.disabled = true;
-    message.textContent = 'Foto wird verkleinert …';
+    photoBusy(true);
+    message.textContent = 'Foto wird vorbereitet …';
     try {
       const thumbnail = await makeItemThumbnail(selected);
       if (revision !== selection) return;
       draftImage = thumbnail;
       imageChanged = true;
       updatePreview();
-      message.textContent = 'Foto ist bereit. Tippe auf Speichern.';
+      savePhoto.hidden = false;
+      message.textContent = 'Foto ist bereit. Tippe hier auf „Foto übernehmen und speichern“.';
     } catch (error) {
       if (revision !== selection) return;
       input.value = '';
-      message.textContent = error instanceof Error && error.message.startsWith('Wähle')
-        ? error.message : 'Foto konnte nicht geöffnet werden. Versuche es mit JPG oder PNG.';
+      message.textContent = error instanceof Error ? error.message
+        : 'Foto konnte nicht geöffnet werden. Bitte erneut auswählen.';
     } finally {
       if (revision === selection) {
-        save.disabled = false;
+        photoBusy(false);
         input.value = ''; // Allow selecting the same photo again on iOS.
       }
     }
@@ -883,7 +891,7 @@ function openEditor(item, focusPhoto = false) {
   file.onchange = () => selectPhoto(file);
   camera.onchange = () => selectPhoto(camera);
   updatePreview();
-  pictureEditor.append(preview, fileLabel, cameraLabel, remove, message);
+  pictureEditor.append(preview, fileLabel, cameraLabel, message, savePhoto, remove);
   form.prepend(pictureEditor);
   form.append(button('Angebote für diesen Artikel suchen', () => {
     overlay.style.display = 'none';
