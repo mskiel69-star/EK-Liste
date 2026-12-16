@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.4';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.5';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -202,8 +202,25 @@ function catalogCategory(title) {
   const words = productPictureWords(title);
   const qualifier = words.findIndex(word => ['mit', 'ohne', 'fuer', 'zum', 'zur', 'zu'].includes(word));
   const head = words.slice(0, qualifier > 0 ? qualifier : words.length).join(' ');
-  const picture = productPictureFor(title);
-  if (!picture) return null;
+  const picture = productPictureFor(head);
+  if (!picture) {
+    // Broad shopping terms need a category even without a matching product icon.
+    const groups = [
+      ['Fleisch und Wurst', /\b(?:fleisch|fleischwaren|wurstwaren|aufschnitt|gefluegel|grillfleisch|rinderfilet|schweinefilet|huehnerfleisch|putenfleisch|schweinebraten|rinderbraten|fleischersatz)\b/],
+      ['Gemüse', /\b(?:gemuese|frischgemuese|salatgemuese)\b/],
+      ['Obst', /\b(?:obst|fruechte|suedfruechte)\b/],
+      ['Brot', /\b(?:backwaren|broetchen|brotwaren)\b/],
+      ['Kühlregal', /\b(?:milchprodukte|molkereiprodukte|dessert|desserts|tofu|tempeh)\b/],
+      ['Getränke', /\b(?:getraenke|erfrischungsgetraenke|limonaden|saefte)\b/],
+      ['Drogerie', /\b(?:haushaltsartikel|reinigungsmittel|putzmittel|waschmittel|koerperpflege|hygieneartikel)\b/],
+      ['Tierbedarf', /\b(?:tierfutter|haustierfutter|hundefutter|katzenfutter|vogelfutter)\b/],
+      ['Tiefkühlkost', /\b(?:tiefkuehl\w*|tk)\b/],
+      ['Süßigkeiten', /\b(?:suessigkeiten|naschzeug|suesswaren)\b/],
+      ['Gewürze und Öle', /\b(?:gewuerze|gewuerzmischung|speiseoel|essig)\b/],
+      ['Konserven', /\b(?:konserven|dosengemuese)\b/]
+    ];
+    return groups.find(([, pattern]) => pattern.test(head))?.[0] || null;
+  }
   if (/\b(?:tiefkuehl\w*|tk)\b/.test(head)) return 'Tiefkühlkost';
   if (picture === '🍕') return /teig\b/.test(head) ? 'Kühlregal' : 'Tiefkühlkost';
   if (picture === '🍟') return /\b(?:\w*chips|chips)\b/.test(head) ? 'Süßigkeiten' : 'Tiefkühlkost';
@@ -221,7 +238,7 @@ function catalogCategory(title) {
 function categoryForTitle(title, note = '') {
   const name = norm(title);
   const learned = categoryDict[name];
-  if (learned && learned !== initialDict[name]) return learned;
+  if (learned && routeCategoryKey(learned) !== 'sonstiges' && learned !== initialDict[name]) return learned;
   const titleCategory = catalogCategory(title);
   const frozen = /\b(?:tk|tiefkuehl\w*)\b/.test(productPictureWords(note).join(' '));
   const inferred = (frozen && titleCategory ? 'Tiefkühlkost' : titleCategory) ||
@@ -237,13 +254,18 @@ function categoryForTitle(title, note = '') {
 
 function reclassifyArticles() {
   for (const item of items) {
-    if (item.categoryManual) continue;
     const previous = articleCategory(item);
+    if (item.categoryManual && routeCategoryKey(previous) !== 'sonstiges') continue;
     const learned = categoryDict[norm(item.title)];
-    if (!automaticCategories.has(previous) && !learned) continue;
+    if (![...automaticCategories].some(category => routeCategoryKey(category) === routeCategoryKey(previous)) && !learned) continue;
     const category = categoryForTitle(item.title, item.note || '');
     if (category === 'Sonstiges' || category === previous) continue;
     item.category = category;
+    if (routeCategoryKey(previous) === 'sonstiges') delete item.categoryManual;
+    if (learned && routeCategoryKey(learned) === 'sonstiges') {
+      categoryDict[norm(item.title)] = category;
+      put('d:' + norm(item.title), category);
+    }
     put('i:' + item.id, item);
   }
 }
@@ -252,6 +274,8 @@ function routeCategoryKey(label) {
   const key = productPictureWords(label).filter(word => word !== 'und').join(' ');
   if (['gemuese obst', 'obst gemuese', 'frisches obst frisches gemuese', 'frisches obst gemuese', 'obst frisches gemuese', 'gemuese frisches obst'].includes(key)) return 'obst gemuese';
   if (['brot backwaren', 'backwaren brot', 'backwaren', 'baeckerei', 'brot broetchen', 'broetchen brot'].includes(key)) return 'brot';
+  if (['fleisch', 'wurst', 'fleisch wurst', 'wurst fleisch', 'fleisch wurstwaren', 'fleischwaren wurstwaren', 'fleischwaren', 'wurstwaren', 'fleisch wurst gefluegel'].includes(key)) return 'fleisch wurst';
+  if (['sonstige', 'andere', 'sonstiges'].includes(key)) return 'sonstiges';
   if (['milchprodukte', 'molkereiprodukte', 'kuehlprodukte'].includes(key)) return 'kuehlregal';
   if (key === 'frisches obst') return 'obst';
   if (key === 'frisches gemuese') return 'gemuese';
@@ -320,7 +344,22 @@ function render() {
     box.append(block);
   }
   $('done-list').replaceChildren();
-  for (const item of done.sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0))) $('done-list').append(itemRow(item, true));
+  const doneGroups = new Map();
+  for (const item of done) {
+    const category = categoryOnRoute(item, saved);
+    if (!doneGroups.has(category)) doneGroups.set(category, []);
+    doneGroups.get(category).push(item);
+  }
+  for (const category of routeCategories(activeStore, doneGroups.keys())) {
+    const list = doneGroups.get(category);
+    if (!list) continue;
+    const block = text('section', '', 'cat-block');
+    block.append(text('div', category + ' · ' + list.length, 'cat-header'));
+    for (const item of list.sort((a, b) => a.title.localeCompare(b.title, 'de') || (a.note || '').localeCompare(b.note || '', 'de'))) {
+      block.append(itemRow(item, true));
+    }
+    $('done-list').append(block);
+  }
   renderSuggestions();
   refreshRouteEditor();
   scheduleRegionalOfferCheck();
