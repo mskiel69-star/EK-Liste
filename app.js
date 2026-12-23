@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.5';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.6';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -476,6 +476,7 @@ async function makeItemThumbnail(file) {
 function itemRow(item, done = false) {
   const row = text('div', '', done ? 'done-item' : 'item-row');
   row.id = 'row_' + item.id;
+  if (recentlyAddedIds.has(item.id)) row.classList.add('article-just-added');
   const check = document.createElement('input');
   check.type = 'checkbox';
   check.checked = done || pending.has(item.id);
@@ -568,6 +569,8 @@ function parseAndAdd(raw, spoken = false) {
   const saved = broadcastState();
   render();
   showEntryFeedback([...outcomes.values()].join(' | ') + (saved ? '' : ' · Speichern fehlgeschlagen.'));
+  const keys = new Set(parsed.map(itemKey));
+  return items.filter(item => !item.done && keys.has(itemKey(item))).map(item => item.id);
 }
 
 const recipeAmountPattern = /^(?:\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|[¼½¾])\s*(?:kg|g|mg|ml|cl|dl|l|liter|stk\.?|stück|el|tl|packungen?|dosen?|flaschen?|bund|becher)?$/iu;
@@ -746,15 +749,45 @@ function handleInputKey(e){
  if(e.key==='ArrowDown'){const first=$('suggestions').querySelector('button');if(first&&!$('suggestions').hidden){e.preventDefault();first.focus()}}
  if(e.key==='Escape'){$('suggestions').hidden=true;$('manual-input').setAttribute('aria-expanded','false')}
 }
+let recentlyAddedIds = new Set(), addedHighlightTimer, addedScrollTimer;
+function revealAddedArticles(ids) {
+  clearTimeout(addedHighlightTimer);
+  clearTimeout(addedScrollTimer);
+  for (const id of recentlyAddedIds) $('row_' + id)?.classList.remove('article-just-added');
+  recentlyAddedIds = new Set(ids);
+  if (!ids.length) return;
+  for (const id of ids) $('row_' + id)?.classList.add('article-just-added');
+  // Wait for the phone keyboard to close before measuring the visible list.
+  addedScrollTimer = setTimeout(() => {
+    const row = $('row_' + ids[ids.length - 1]);
+    if (!row) return;
+    const viewport = window.visualViewport;
+    const top = Math.max(viewport?.offsetTop || 0,
+      document.querySelector('.top-bar')?.getBoundingClientRect().bottom || 0) + 12;
+    const bottom = Math.min((viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight),
+      document.querySelector('.bottom-input-bar')?.getBoundingClientRect().top || window.innerHeight) - 12;
+    const rect = row.getBoundingClientRect();
+    const available = Math.max(0, bottom - top);
+    const target = top + Math.max(0, (available - rect.height) / 2);
+    window.scrollTo({top: Math.max(0, window.scrollY + rect.top - target),
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+  }, 350);
+  addedHighlightTimer = setTimeout(() => {
+    for (const id of recentlyAddedIds) $('row_' + id)?.classList.remove('article-just-added');
+    recentlyAddedIds.clear();
+  }, 3500);
+}
+
 function addFromInput() {
   const input = $('manual-input');
   const value = input.value.trim();
   if (!value) return;
   if (!keepRecording) $('voice-transcript').textContent = '';
-  parseAndAdd(value);
+  const addedIds = parseAndAdd(value) || [];
   input.value = '';
   input.blur();
   renderSuggestions();
+  revealAddedArticles(addedIds);
 }
 
 function updateOfferLink() {
