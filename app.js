@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.6';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.7';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -508,7 +508,18 @@ function itemRow(item, done = false) {
 }
 function decorate(row){row.classList.add('checking-out');const badge=text('div','','waving-badge');badge.append(text('span','Tschüss!','waving-text'),text('span','😊 👋','waving-hand-icon'));row.append(badge)}
 function handleCheckWithAnimation(id){if(pending.has(id))return;const i=items.find(i=>i.id===id);if(!i)return;i.done=true;i.completedAt=Date.now();broadcastState();pending.set(id,true);decorate($('row_'+id));setTimeout(()=>{pending.delete(id);const r=records['i:'+id];if(r?.data)Object.assign(i,r.data);materialize();render()},matchMedia('(prefers-reduced-motion: reduce)').matches?0:2500)}
-function toggleItemDirect(id){const i=items.find(i=>i.id===id);if(i){i.done=!i.done;i.completedAt=i.done?Date.now():null;broadcastState();render()}}
+function toggleItemDirect(id) {
+  const item = items.find(item => item.id === id);
+  if (!item) return;
+  if (item.done) {
+    restoreCompleted(id);
+    return;
+  }
+  item.done = true;
+  item.completedAt = Date.now();
+  broadcastState();
+  render();
+}
 function safeDeleteItem(id){const i=items.find(i=>i.id===id);if(i&&confirm('„'+i.title+'“ wirklich löschen?')){items=items.filter(i=>i.id!==id);pending.delete(id);broadcastState();render()}}
 function resetAllData(){if(confirm('Alle Artikel dieser verknüpften Liste löschen? Dies wird auch auf andere Geräte übertragen.')){items=[];pending.clear();broadcastState();render()}}
 function toggleDoneSection(){const e=$('done-list');e.style.display=e.style.display==='none'?'block':'none';$('done-arrow').textContent=e.style.display==='none'?'▼':'▲'}
@@ -742,7 +753,20 @@ function renderSuggestions(){
   };box.append(b);
  }
 }
-function restoreCompleted(id){const i=items.find(i=>i.id===id);if(!i)return;pending.delete(id);i.done=false;i.completedAt=null;broadcastState();$('manual-input').value='';$('manual-input').blur();render();showEntryFeedback('Wieder auf der Liste: '+i.title)}
+function restoreCompleted(id) {
+  const item = items.find(item => item.id === id);
+  if (!item) return;
+  pending.delete(id);
+  item.done = false;
+  item.completedAt = null;
+  broadcastState();
+  $('manual-input').value = '';
+  $('manual-input').blur();
+  render();
+  showEntryFeedback('Wieder auf der Liste: ' + item.title);
+  const restored = items.find(entry => itemKey(entry) === itemKey(item));
+  if (restored) revealAddedArticles([restored.id]);
+}
 function handleInputKey(e){
  if(e.isComposing||e.keyCode===229)return;
  if(e.key==='Enter'){e.preventDefault();addFromInput()}
