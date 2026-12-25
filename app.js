@@ -22,15 +22,16 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.7';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.8';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
 function status(t){$('mic-status').textContent=t}
-function persist(){try{db.rooms[syncCode]=records;db.room=syncCode;db.activeStore=activeStore;localStorage.setItem(STORAGE,JSON.stringify(db));return true}catch(e){status('Speichern fehlgeschlagen! Bitte Sicherung exportieren.');$('app-state').textContent='Achtung: Änderungen können momentan nicht dauerhaft gespeichert werden.';return false}}
+let storageOK=true;
+function persist(){try{db.rooms[syncCode]=records;db.room=syncCode;db.activeStore=activeStore;localStorage.setItem(STORAGE,JSON.stringify(db));storageOK=true;return true}catch(e){storageOK=false;status('Speichern fehlgeschlagen! Bitte Sicherung exportieren.');$('app-state').textContent='Achtung: Änderungen können momentan nicht dauerhaft gespeichert werden.';return false}}
 function stamp(){clock=Math.max(Date.now(),clock+1);return [clock,client]}
 function newer(a,b){return !b||a.v[0]>b.v[0]||(a.v[0]===b.v[0]&&a.v[1]>b.v[1])}
-function put(id,value){records[id]={v:stamp(),data:clone(value)}}
+function put(id,value){invalidateSync();records[id]={v:stamp(),data:clone(value)}}
 // Identity is article + description. Market, spelling case and extra whitespace do not create variants.
 function identityText(value){return String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('de')}
 function itemKey(item){return JSON.stringify([identityText(item.title),identityText(item.note)])}
@@ -74,8 +75,8 @@ function orderedStores() {
 function materialize(){deduplicateRecords();items=[];storeRoutes=Object.create(null);categoryDict=Object.assign(Object.create(null),initialDict);for(const [id,r] of Object.entries(records)){clock=Math.max(clock,r.v[0]);if(r.data===null)continue;if(id.startsWith('i:'))items.push(clone(r.data));if(id.startsWith('s:'))storeRoutes[id.slice(2)]=clone(r.data);if(id.startsWith('d:'))categoryDict[id.slice(2)]=r.data}if(!Object.keys(storeRoutes).length){for(const [s,route]of Object.entries(defaultRoutes)){records['s:'+s]={v:[0,'default'],data:clone(route)};storeRoutes[s]=clone(route)}}if(!storeRoutes[activeStore])activeStore=orderedStores()[0];reclassifyArticles()}
 function validText(s,n=200){return typeof s==='string'&&s.length<=n}
 function validRecord(id,r){if(!r||!Array.isArray(r.v)||!Number.isSafeInteger(r.v[0])||!validText(r.v[1],100))return false;if(r.data===null)return true;const d=r.data;if(id===storeOrderRecord)return Array.isArray(d)&&d.every(name=>validText(name,80)&&name.trim());if(id.startsWith('i:'))return d&&validText(d.id,100)&&id==='i:'+d.id&&validText(d.title)&&d.title.trim()&&validText(d.category)&&validText(d.note||'')&&validText(d.targetStore||'')&&typeof d.done==='boolean'&&validItemImage(d.image);if(id.startsWith('s:'))return validText(id.slice(2),80)&&Array.isArray(d)&&d.length>0&&d.length<=100&&d.every(c=>validText(c,80));if(id.startsWith('d:'))return validText(id,220)&&validText(d,80);return false}
-function merge(remote){if(!remote||typeof remote!=='object'||Object.keys(remote).length>10000)return false;let changed=false;for(const [id,r]of Object.entries(remote)){if(validRecord(id,r)&&newer(r,records[id])){records[id]=clone(r);clock=Math.max(clock,r.v[0]);changed=true}}if(changed){materialize();persist();renderStoreButtons();if($('store-manager-modal').style.display==='flex')renderStoreManagerList();render()}return changed}
-function broadcastState(){reclassifyArticles();const desired={};if(Array.isArray(records[storeOrderRecord]?.data))desired[storeOrderRecord]=orderedStores();for(const i of items)desired['i:'+i.id]=i;for(const [s,route]of Object.entries(storeRoutes))desired['s:'+s]=route;for(const [word,cat]of Object.entries(categoryDict))desired['d:'+word]=cat;for(const [id,d]of Object.entries(desired)){if(!records[id]||JSON.stringify(records[id].data)!==JSON.stringify(d))put(id,d)}for(const [id,r]of Object.entries(records))if(r.data!==null&&!(id in desired))put(id,null);syncRevision++;pendingSync=true;if(deduplicateRecords())materialize();const saved=persist();if(saved)sendState();return saved}
+function merge(remote){if(!remote||typeof remote!=='object'||Object.keys(remote).length>10000)return false;let changed=false;for(const [id,r]of Object.entries(remote)){if(validRecord(id,r)&&newer(r,records[id])){records[id]=clone(r);clock=Math.max(clock,r.v[0]);changed=true}}if(changed){invalidateSync();materialize();persist();renderStoreButtons();if($('store-manager-modal').style.display==='flex')renderStoreManagerList();render()}return changed}
+function broadcastState(){reclassifyArticles();const desired={};if(Array.isArray(records[storeOrderRecord]?.data))desired[storeOrderRecord]=orderedStores();for(const i of items)desired['i:'+i.id]=i;for(const [s,route]of Object.entries(storeRoutes))desired['s:'+s]=route;for(const [word,cat]of Object.entries(categoryDict))desired['d:'+word]=cat;for(const [id,d]of Object.entries(desired)){if(!records[id]||JSON.stringify(records[id].data)!==JSON.stringify(d))put(id,d)}for(const [id,r]of Object.entries(records))if(r.data!==null&&!(id in desired))put(id,null);if(deduplicateRecords())materialize();const saved=persist();networkStatus();if(saved)sendState();return saved}
 const enc=new TextEncoder(),dec=new TextDecoder();
 function b64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -86,16 +87,44 @@ function b64(buffer) {
   return btoa(binary);
 }
 const unb64=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
-async function derive(){const digest=await crypto.subtle.digest('SHA-256',enc.encode(syncCode));key=await crypto.subtle.importKey('raw',digest,'AES-GCM',false,['encrypt','decrypt']);topic='maik-einkauf-v3/'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode('topic:'+syncCode))),x=>x.toString(16).padStart(2,'0')).join('')}
+async function derive(code){const digest=await crypto.subtle.digest('SHA-256',enc.encode(code));const roomKey=await crypto.subtle.importKey('raw',digest,'AES-GCM',false,['encrypt','decrypt']);const roomTopic='maik-einkauf-v3/'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode('topic:'+code))),x=>x.toString(16).padStart(2,'0')).join('');return {roomKey,roomTopic}}
 // Independent retained snapshots avoid overwriting an offline device's changes at reconnect.
 const syncConnections=[], peerSeen=new Map();
 let sending=false,again=false,syncRevision=0,pendingSync=true,syncTimer=null,legacyMigration=null;
+let confirmationId=uuid();
+const confirmed=new Set(), lastReply=new Map();
+function invalidateSync(){
+ syncRevision++;
+ pendingSync=true;
+ confirmationId=uuid();
+ confirmed.clear();
+}
+function sameRecords(remote){
+ return remote && typeof remote==='object' &&
+  Object.keys(remote).length===Object.keys(records).length &&
+  Object.keys(records).every(id=>JSON.stringify(records[id])===JSON.stringify(remote[id]));
+}
+async function confirmState(c,id,g,roomTopic){
+ const payload=await encryptedPacket({kind:'confirmed',sender:client,device:deviceId,reply:id});
+ if(g===generation&&c.connected&&c.syncReady)c.publish(roomTopic+'/hello',payload,{qos:1,retain:false});
+}
+function syncNow(){
+ confirmed.clear();
+ confirmationId=uuid();
+ lastReply.clear();
+ if(!syncConnections.some(c=>c.connected&&c.syncReady))connect();
+ else{requestState();sendState()}
+ networkStatus();
+}
 function listLabel(){return syncCode.slice(0,6)+'…'+syncCode.slice(-4)}
 function networkStatus(){
- const now=Date.now(),ready=syncConnections.filter(c=>c.connected&&c.syncReady),peers=[...peerSeen.values()].filter(t=>now-t<75000).length;
+ const now=Date.now(),ready=syncConnections.filter(c=>c.connected&&c.syncReady);
+ for(const [id,time] of peerSeen)if(now-time>=75000){peerSeen.delete(id);confirmed.delete(id);lastReply.delete(id)}
+ const peers=peerSeen.size;
  $('live-dot').classList.toggle('online',ready.length>0);
  $('live-dot').title=ready.length?'Synchronisationsserver erreichbar':'Nur auf diesem Gerät gespeichert';
- let message=!navigator.onLine?'Offline · Änderungen bleiben auf diesem Gerät gespeichert.':ready.length?(peers?'Zweites Gerät auf dieser Liste bestätigt':'Server verbunden · Noch kein zweites Gerät bestätigt')+(pendingSync?' · Übertragung ausstehend.':' · An Server übertragen.'):'Server nicht erreichbar oder verbindet · Änderungen bleiben lokal gespeichert.';
+ const progress=peers?confirmed.size+' von '+peers+' weiteren Geräten mit gleichem Listenstand bestätigt':'Noch kein weiteres Gerät erkannt';
+ let message=!storageOK?'Speichern fehlgeschlagen! Bitte Sicherung exportieren.':!navigator.onLine?'Offline · Änderungen bleiben auf diesem Gerät gespeichert.':ready.length?progress+(pendingSync?' · Übertragung ausstehend.':''):'Verbindung wird aufgebaut · Änderungen bleiben lokal gespeichert.';
  $('app-state').textContent='Liste '+listLabel()+' · '+message;
  const diagnostic=$('sync-diagnostic');if(diagnostic)diagnostic.textContent=$('app-state').textContent;
 }
@@ -118,7 +147,7 @@ async function encryptedPacket(data){const iv=crypto.getRandomValues(new Uint8Ar
 async function sendState(){
  const targets=syncConnections.filter(c=>c.connected&&c.syncReady);if(!targets.length||!key)return;
  if(sending){again=true;return}sending=true;const g=generation,revision=syncRevision;
- try{const payload=await encryptedPacket({kind:'state',sender:client,device:deviceId,sentAt:Date.now(),records});
+ try{const payload=await encryptedPacket({kind:'state',check:confirmationId,sender:client,device:deviceId,sentAt:Date.now(),records});
   if(g!==generation)return;
   for(const c of targets)if(c.connected)c.publish(topic+'/state/'+deviceId,payload,{qos:1,retain:true},err=>{if(g!==generation)return;if(!err&&revision===syncRevision)pendingSync=false;networkStatus()});
  }catch(e){pendingSync=true;status('Abgleich fehlgeschlagen. Änderungen bleiben lokal gespeichert.')}
@@ -126,11 +155,11 @@ async function sendState(){
 }
 async function requestState(){if(!key)return;const g=generation;try{const payload=await encryptedPacket({kind:'hello',sender:client,device:deviceId,sentAt:Date.now()});if(g!==generation)return;for(const c of syncConnections)if(c.connected&&c.syncReady)c.publish(topic+'/hello',payload,{qos:1,retain:false})}catch(e){}}
 async function connect(){
- const g=++generation;syncReady=false;clearInterval(syncTimer);for(const c of syncConnections.splice(0))c.end(true);mqttClient=null;peerSeen.clear();
+ const g=++generation;syncReady=false;clearInterval(syncTimer);for(const c of syncConnections.splice(0))c.end(true);mqttClient=null;peerSeen.clear();lastReply.clear();invalidateSync();key=null;topic=null;
  await restoreLegacyPairing();if(g!==generation)return;networkStatus();
  if(!navigator.onLine||typeof mqtt==='undefined')return;
  if(!crypto.subtle){$('app-state').textContent='Lokal gespeichert · Geräteabgleich und Offline-Start benötigen HTTPS.';return}
- await derive();if(g!==generation)return;const roomKey=key,roomTopic=topic;
+ const {roomKey,roomTopic}=await derive(syncCode);if(g!==generation)return;key=roomKey;topic=roomTopic;
  // Keep both transports open, so devices on different networks can share an available broker.
  const brokers=['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'];
  for(const [index,url]of brokers.entries()){
@@ -146,21 +175,49 @@ async function connect(){
    if(g!==generation||msg.length>2000000)return;
    try{const p=JSON.parse(msg.toString());const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(p.iv)},roomKey,unb64(p.body));if(g!==generation)return;
     const data=JSON.parse(dec.decode(plain));if(data.sender===client)return;
-    if(!packet?.retain&&typeof data.device==='string'&&data.device!==deviceId)peerSeen.set(data.device,Date.now());
-    if(data.kind==='hello'){sendState();networkStatus();return}
-    const changed=merge(data.records);if(changed)sendState();networkStatus();
+    const live=!packet?.retain&&typeof data.device==='string'&&data.device!==deviceId;
+    if(live)peerSeen.set(data.device,Date.now());
+    if(data.kind==='confirmed'){
+     if(live&&data.reply===confirmationId)confirmed.add(data.device);
+     networkStatus();return;
+    }
+    if(data.kind==='hello'){
+     if(live&&Date.now()-(lastReply.get(data.device)||0)>1500){
+      lastReply.set(data.device,Date.now());sendState();
+     }
+     networkStatus();return;
+    }
+    const changed=merge(data.records);
+    if(changed)sendState();
+    if(live&&data.kind==='state'){
+     if(sameRecords(data.records)){
+      if(storageOK&&typeof data.check==='string'&&data.check.length<=100)
+       await confirmState(c,data.check,g,roomTopic);
+     }else{
+      confirmed.delete(data.device);
+      // Also repair an older peer when its snapshot adds nothing locally.
+      if(!changed&&Date.now()-(lastReply.get(data.device)||0)>4000){
+       lastReply.set(data.device,Date.now());sendState();
+      }
+     }
+    }
+    if(g===generation)networkStatus();
    }catch(e){status('Eine ungültige Sync-Nachricht wurde ignoriert.')}
   });
   for(const ev of ['offline','close','error'])c.on(ev,()=>{if(g!==generation)return;c.syncReady=false;networkStatus()});
  }
- syncTimer=setInterval(()=>{requestState();sendState();networkStatus()},25000);
+ syncTimer=setInterval(()=>{sendState();networkStatus()},25000);
 }
-function resumeApp(){if(document.hidden)return;if(reg)reg.update().catch(()=>{});if(!syncConnections.some(c=>c.connected&&c.syncReady))connect();else{requestState();sendState()}}
+function resumeApp(){
+ if(document.hidden)return;
+ if(reg)reg.update().catch(()=>{});
+ syncNow();
+}
 function init(){try{const saved=JSON.parse(localStorage.getItem(STORAGE));if(saved?.schema===3&&saved.rooms)db=saved}catch(e){status('Gespeicherte Daten konnten nicht geladen werden. Bitte Sicherung importieren.')}
 syncCode=db.room||uuid()+uuid();activeStore=db.activeStore||'Aldi';records=db.rooms[syncCode]||{};
 if(!db.room){try{const legacy=JSON.parse(localStorage.getItem('local_einkaufsliste')||'[]');for(const i of legacy)if(i&&typeof i.title==='string')put('i:'+i.id,{...i,note:i.note||'',done:!!i.done});const routes=JSON.parse(localStorage.getItem('local_store_routes')||'null');if(routes)for(const [s,r]of Object.entries(routes))if(Array.isArray(r))put('s:'+s,r);const dict=JSON.parse(localStorage.getItem('local_category_dict')||'null');if(dict&&typeof dict==='object')for(const [word,cat]of Object.entries(dict))if(validText(word,200)&&validText(cat,80))put('d:'+word,cat);const previousStore=localStorage.getItem('local_einkaufsliste_store');if(previousStore)activeStore=previousStore}catch(e){}}
 materialize();persist();renderStoreButtons();render();connect();setupPWA();const invite=new URLSearchParams(location.hash.slice(1)).get('join');if(invite){history.replaceState(null,'',location.pathname);setTimeout(()=>joinRoom(invite),200)}
-window.addEventListener('online',connect);window.addEventListener('pageshow',resumeApp);document.addEventListener('visibilitychange',resumeApp);window.addEventListener('offline',networkStatus);window.addEventListener('storage',e=>{if(e.key===STORAGE&&e.newValue){try{merge(JSON.parse(e.newValue).rooms[syncCode])}catch(e){}}});}
+window.addEventListener('online',connect);window.addEventListener('pageshow',resumeApp);document.addEventListener('visibilitychange',resumeApp);window.addEventListener('offline',()=>{peerSeen.clear();confirmed.clear();networkStatus()});window.addEventListener('storage',e=>{if(e.key===STORAGE&&e.newValue){try{if(merge(JSON.parse(e.newValue).rooms[syncCode]))sendState()}catch(e){}}});}
 function switchStore(s){if(storeRoutes[s]){activeStore=s;persist();renderStoreButtons();render();status('Laufweg: '+s)}}
 function renderStoreButtons(){const box=$('store-buttons-container');box.replaceChildren();for(const s of orderedStores()){const b=button(s,()=>switchStore(s),'btn-store'+(s===activeStore?' active':''));b.setAttribute('aria-pressed',s===activeStore);box.append(b)}}
 function button(text,fn,cls='btn-action-icon',title=text){const b=document.createElement('button');b.type='button';b.className=cls;b.textContent=text;b.onclick=fn;b.title=title;b.setAttribute('aria-label',title);return b}
