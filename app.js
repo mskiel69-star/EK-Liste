@@ -22,7 +22,7 @@
 
 const $=id=>document.getElementById(id), norm=s=>s.trim().toLocaleLowerCase('de'), clone=o=>JSON.parse(JSON.stringify(o));
 const uuid=()=>typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
-const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.8';
+const client=uuid(), STORAGE='einkauf-v3', APP_VERSION='3.6.9';
 let deviceId;try{deviceId=localStorage.getItem('einkauf-device-id');if(!deviceId){deviceId=uuid();localStorage.setItem('einkauf-device-id',deviceId)}}catch(e){deviceId=client}
 let db={schema:3,rooms:{},room:'',activeStore:'Aldi'}, records={}, items=[],storeRoutes={},categoryDict={},activeStore='Aldi',syncCode='', mqttClient=null,clock=0, syncReady=false, key=null,topic='', generation=0;
 let editingItemId=null,editingStoreItemId=null,editingNoteItemId=null,recognition=null,keepRecording=false, waitingWorker=null,reg=null;
@@ -144,17 +144,73 @@ async function restoreLegacyPairing(){
  })();return legacyMigration;
 }
 async function encryptedPacket(data){const iv=crypto.getRandomValues(new Uint8Array(12));const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(JSON.stringify(data)));return JSON.stringify({iv:b64(iv),body:b64(bytes)})}
+// Encrypt snapshots first, then split their ciphertext for small MQTT packets.
+const syncChunkSize = 400000, syncSnapshotLimit = 8000000;
+const incomingSnapshots = new Map();
+function snapshotMessages(payload, id) {
+  if (payload.length > syncSnapshotLimit) throw new Error('Die Liste ist zu groß für den Geräteabgleich.');
+  if (payload.length <= syncChunkSize) return [{suffix: '', body: payload}];
+  const count = Math.ceil(payload.length / syncChunkSize);
+  return Array.from({length: count}, (_, index) => ({
+    suffix: '/part/' + index,
+    body: JSON.stringify({fragment: 1, id, index, count,
+      chunk: payload.slice(index * syncChunkSize, (index + 1) * syncChunkSize)})
+  }));
+}
+function receiveSnapshot(topicName, message) {
+  const part = JSON.parse(message);
+  if (part.fragment !== 1) return part;
+  if (typeof part.id !== 'string' || part.id.length > 100 ||
+      !Number.isInteger(part.count) || part.count < 2 || part.count > Math.ceil(syncSnapshotLimit / syncChunkSize) ||
+      !Number.isInteger(part.index) || part.index < 0 || part.index >= part.count ||
+      typeof part.chunk !== 'string' || !part.chunk.length || part.chunk.length > syncChunkSize) {
+    throw new Error('Ungültiges Teilpaket');
+  }
+  const now = Date.now();
+  for (const [id, snapshot] of incomingSnapshots) {
+    if (now - snapshot.at > 120000) incomingSnapshots.delete(id);
+  }
+  const id = topicName.split('/part/')[0] + ':' + part.id;
+  let snapshot = incomingSnapshots.get(id);
+  if (!snapshot) {
+    if (incomingSnapshots.size >= 16) incomingSnapshots.delete(incomingSnapshots.keys().next().value);
+    snapshot = {at: now, parts: Array(part.count).fill(null), size: 0};
+    incomingSnapshots.set(id, snapshot);
+  }
+  if (snapshot.parts.length !== part.count) throw new Error('Widersprüchliche Teilpakete');
+  if (snapshot.parts[part.index] === null) snapshot.size += part.chunk.length;
+  else if (snapshot.parts[part.index] !== part.chunk) throw new Error('Widersprüchliches Teilpaket');
+  if (snapshot.size > syncSnapshotLimit) { incomingSnapshots.delete(id); throw new Error('Liste zu groß'); }
+  snapshot.parts[part.index] = part.chunk;
+  if (snapshot.parts.some(value => value === null)) return null;
+  incomingSnapshots.delete(id);
+  return JSON.parse(snapshot.parts.join(''));
+}
+
 async function sendState(){
  const targets=syncConnections.filter(c=>c.connected&&c.syncReady);if(!targets.length||!key)return;
  if(sending){again=true;return}sending=true;const g=generation,revision=syncRevision;
  try{const payload=await encryptedPacket({kind:'state',check:confirmationId,sender:client,device:deviceId,sentAt:Date.now(),records});
   if(g!==generation)return;
-  for(const c of targets)if(c.connected)c.publish(topic+'/state/'+deviceId,payload,{qos:1,retain:true},err=>{if(g!==generation)return;if(!err&&revision===syncRevision)pendingSync=false;networkStatus()});
+  const packets = snapshotMessages(payload, uuid());
+  for (const c of targets) if (c.connected) {
+    let remaining = packets.length, failed = false;
+    for (const packet of packets) c.publish(topic + '/state/' + deviceId + packet.suffix,
+      packet.body, {qos: 1, retain: true}, err => {
+        if (g !== generation) return;
+        failed = failed || !!err;
+        if (--remaining === 0) {
+          if (!failed && revision === syncRevision) pendingSync = false;
+          networkStatus();
+        }
+      });
+  }
  }catch(e){pendingSync=true;status('Abgleich fehlgeschlagen. Änderungen bleiben lokal gespeichert.')}
  finally{sending=false;if(again){again=false;sendState()}}
 }
 async function requestState(){if(!key)return;const g=generation;try{const payload=await encryptedPacket({kind:'hello',sender:client,device:deviceId,sentAt:Date.now()});if(g!==generation)return;for(const c of syncConnections)if(c.connected&&c.syncReady)c.publish(topic+'/hello',payload,{qos:1,retain:false})}catch(e){}}
 async function connect(){
+ incomingSnapshots.clear();
  const g=++generation;syncReady=false;clearInterval(syncTimer);for(const c of syncConnections.splice(0))c.end(true);mqttClient=null;peerSeen.clear();lastReply.clear();invalidateSync();key=null;topic=null;
  await restoreLegacyPairing();if(g!==generation)return;networkStatus();
  if(!navigator.onLine||typeof mqtt==='undefined')return;
@@ -166,14 +222,14 @@ async function connect(){
   const c=mqtt.connect(url,{clientId:'ek_'+client.replace(/-/g,'').slice(0,16)+index,clean:true,forceNativeWebSocket:true,connectTimeout:10000,reconnectPeriod:4000,keepalive:25,resubscribe:false});
   c.syncReady=false;syncConnections.push(c);if(!mqttClient)mqttClient=c;
   c.on('connect',()=>{if(g!==generation)return;c.syncReady=false;
-   c.subscribe([roomTopic,roomTopic+'/state/+',roomTopic+'/hello'],{qos:1},(err,granted)=>{
+   c.subscribe([roomTopic,roomTopic+'/state/+',roomTopic+'/state/+/part/+',roomTopic+'/hello'],{qos:1},(err,granted)=>{
     if(g!==generation)return;if(err||granted?.some(x=>x.qos===128)){c.syncReady=false;networkStatus();return}
     c.syncReady=true;syncReady=true;networkStatus();requestState();sendState();
    });
   });
   c.on('message',async(t,msg,packet)=>{
    if(g!==generation||msg.length>2000000)return;
-   try{const p=JSON.parse(msg.toString());const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(p.iv)},roomKey,unb64(p.body));if(g!==generation)return;
+   try{const p=receiveSnapshot(t,msg.toString());if(!p)return;const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(p.iv)},roomKey,unb64(p.body));if(g!==generation)return;
     const data=JSON.parse(dec.decode(plain));if(data.sender===client)return;
     const live=!packet?.retain&&typeof data.device==='string'&&data.device!==deviceId;
     if(live)peerSeen.set(data.device,Date.now());
@@ -423,7 +479,7 @@ function render() {
 }
 
 const itemImageLimit = 80000;
-const listImageLimit = 550000;
+const listImageLimit = 2200000;
 const categoryPictures = new Map([
   ['Gemüse', '🥬'], ['Brot', '🍞'], ['Kühlregal', '🥛'], ['Fleisch und Wurst', '🥩'],
   ['Süßigkeiten', '🍬'], ['Nudeln und Getreide', '🍚'], ['Getränke', '🥤'], ['Drogerie', '🧴']
@@ -969,7 +1025,7 @@ function openEditor(item, focusPhoto = false) {
   let selection = 0;
   const pictureEditor = text('fieldset', '', 'picture-editor');
   pictureEditor.append(text('legend', 'Artikelbild'));
-  pictureEditor.append(text('p', 'Neue Fotos werden mit bis zu 1024 Pixeln gespeichert. Für ein schärferes Bild wähle ein bisheriges Foto erneut aus.', 'picture-message'));
+  pictureEditor.append(text('p', 'Fotospeicher auf das Vierfache erweitert. Neue Fotos werden mit bis zu 1024 Pixeln gespeichert und für den Offline-Speicher passend verkleinert.', 'picture-message'));
   const preview = text('div', '', 'picture-preview');
   const fileLabel = text('label', 'Eigenes Foto auswählen');
   const file = document.createElement('input');
@@ -1070,10 +1126,11 @@ function openEditor(item, focusPhoto = false) {
       const imageSize = items.reduce((size, entry) =>
         size + (entry.id === item.id ? 0 : (entry.image || '').length), draftImage.length);
       if (imageSize > listImageLimit) {
-        message.textContent = 'Die Liste hat ihr Fotolimit erreicht. Entferne zuerst ein eigenes Foto.';
+        message.textContent = 'Der erweiterte Fotospeicher dieser Liste ist voll. Entferne ein nicht mehr benötigtes Foto oder verwende ein kleineres Bild.';
         return;
       }
     }
+    const previousRecords = clone(records);
     for (const [field, input] of Object.entries(fields)) {
       if (field !== 'category') current[field] = input.value.trim();
     }
@@ -1086,7 +1143,11 @@ function openEditor(item, focusPhoto = false) {
     const saved = broadcastState();
     render();
     if (!saved) {
-      message.textContent = 'Speichern fehlgeschlagen. Bitte erneut versuchen.';
+      records = previousRecords;
+      materialize();
+      persist();
+      render();
+      message.textContent = 'Der Gerätespeicher reicht nicht aus. Deine bisherigen Daten bleiben erhalten. Entferne ein nicht mehr benötigtes Foto und versuche es erneut.';
       return;
     }
     closeNoteModal();
@@ -1300,7 +1361,7 @@ function closeSyncModal(){$('sync-modal').style.display='none'}
 function saveSyncCode(){let val=$('sync-code-input').value.trim();try{val=new URLSearchParams(new URL(val).hash.slice(1)).get('join')||val}catch(e){}joinRoom(val);closeSyncModal()}
 function joinRoom(code){code=String(code||'').trim();if(!/^[a-zA-Z0-9_-]{24,150}$/.test(code)){alert('Bitte einen vollständigen Verknüpfungslink oder geheimen Code mit mindestens 24 Zeichen verwenden.');return}if(code===syncCode)return;if(!confirm('Mit dieser gemeinsamen Liste verbinden? Deine bisherige Liste bleibt getrennt auf diesem Gerät gespeichert.'))return;persist();db.legacySyncMigrated=true;db.joinedExplicitly=true;syncCode=code;records=clone(db.rooms[code]||{});pendingSync=true;pending.clear();materialize();persist();renderStoreButtons();render();connect()}
 function exportBackup(){persist();const blob=new Blob([JSON.stringify({schema:3,records},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Einkaufsliste-Sicherung-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)}
-$('import-file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>2000000)throw Error();const data=JSON.parse(await f.text());if(data.schema!==3||!data.records||!Object.entries(data.records).every(([id,r])=>validRecord(id,r)))throw Error();if(confirm('Sicherung in die aktuelle Liste übernehmen? Diese Änderungen werden mit verknüpften Geräten abgeglichen.')){for(const [id,r]of Object.entries(data.records))put(id,r.data);materialize();persist();renderStoreButtons();render();sendState()}}catch(e){alert('Diese Sicherung ist ungültig oder zu groß.')}finally{e.target.value=''}};
+$('import-file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>10000000)throw Error();const data=JSON.parse(await f.text());if(data.schema!==3||!data.records||!Object.entries(data.records).every(([id,r])=>validRecord(id,r)))throw Error();if(confirm('Sicherung in die aktuelle Liste übernehmen? Diese Änderungen werden mit verknüpften Geräten abgeglichen.')){for(const [id,r]of Object.entries(data.records))put(id,r.data);materialize();persist();renderStoreButtons();render();sendState()}}catch(e){alert('Diese Sicherung ist ungültig oder zu groß.')}finally{e.target.value=''}};
 function toggleVoice(){$('manual-input').blur();keepRecording?stopVoice():startVoice()}
 async function startVoice(){const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;if(!Speech){status('Dieser Browser unterstützt keine Spracherkennung. Nutze das Mikrofon deiner Bildschirmtastatur.');return}if(!navigator.onLine&&typeof Speech.available!=='function'){status('Offline-Sprache ist in diesem Browser nicht verfügbar. Bitte Tastatur oder Offline-Diktat des Geräts nutzen.');return}recognition=new Speech();recognition.lang='de-DE';recognition.interimResults=true;recognition.continuous=true;
 if(!navigator.onLine){try{if(await Speech.available({langs:['de-DE'],processLocally:true})!=='available'){status('Kein deutsches Offline-Sprachpaket verfügbar. Bitte Tastatur verwenden.');return}recognition.processLocally=true}catch(e){status('Offline-Spracherkennung wird hier nicht unterstützt.');return}}
